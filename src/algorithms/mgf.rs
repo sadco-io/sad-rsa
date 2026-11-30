@@ -1,6 +1,7 @@
 //! Mask generation function common to both PSS and OAEP padding
 
 use digest::{Digest, FixedOutputReset};
+use zeroize::Zeroizing;
 
 /// Mask generation function.
 ///
@@ -16,7 +17,8 @@ where
     assert!(out.len() as u64 <= MAX_LEN);
 
     while i < out.len() {
-        let mut digest_input = vec![0u8; seed.len() + 4];
+        // Holds a copy of the seed, which is secret in OAEP; wiped when dropped.
+        let mut digest_input = Zeroizing::new(vec![0u8; seed.len() + 4]);
         digest_input[0..seed.len()].copy_from_slice(seed);
         digest_input[seed.len()..].copy_from_slice(&counter);
 

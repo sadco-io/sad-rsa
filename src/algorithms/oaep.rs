@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crypto_bigint::{Choice, CtAssign, CtEq, CtOption};
+use crypto_bigint::{Choice, CtAssign, CtEq, CtSelect};
 use digest::{Digest, FixedOutputReset};
 use rand_core::TryCryptoRng;
 use zeroize::Zeroizing;
@@ -154,17 +154,10 @@ where
 
     let expected_p_hash = digest.finalize_reset();
 
-    let res = decrypt_inner(em, h_size, &expected_p_hash, k, |seed, db| {
+    decrypt_inner(em, h_size, &expected_p_hash, k, |seed, db| {
         mgf1_xor(seed, mgf_digest, db);
         mgf1_xor(db, mgf_digest, seed);
-    })?;
-    if res.is_none().into() {
-        return Err(Error::Decryption);
-    }
-
-    let (out, index) = res.unwrap();
-
-    Ok(out[index as usize..].to_vec())
+    })
 }
 
 ///Decrypts OAEP padding.
@@ -196,22 +189,21 @@ where
 
     let expected_p_hash = D::digest(&label);
 
-    let res = decrypt_inner(em, h_size, &expected_p_hash, k, |seed, db| {
+    decrypt_inner(em, h_size, &expected_p_hash, k, |seed, db| {
         let mut mgf_digest = MGD::new();
         mgf1_xor_digest(seed, &mut mgf_digest, db);
         mgf1_xor_digest(db, &mut mgf_digest, seed);
-    })?;
-    if res.is_none().into() {
-        return Err(Error::Decryption);
-    }
-
-    let (out, index) = res.unwrap();
-
-    Ok(out[index as usize..].to_vec())
+    })
 }
 
-/// Decrypts OAEP padding. It returns one or zero in valid that indicates whether the
-/// plaintext was correctly structured.
+/// Decrypts OAEP padding, unmasking `em` in place. The caller owns `em` and wipes it.
+///
+/// Up to the final decision, a valid and a rejected block take the same steps: both allocate
+/// the same buffers, copy and shift the same range, mask the result and wipe the working copy.
+/// No allocation size, loop bound or address depends on the message or its length. The returned
+/// vector has a capacity of at least `k`, and the bytes past the message are zero.
+///
+/// One branch on validity remains, because the result is either a message or an error.
 #[inline]
 fn decrypt_inner<MGF: FnMut(&mut [u8], &mut [u8])>(
     em: &mut [u8],
@@ -219,12 +211,8 @@ fn decrypt_inner<MGF: FnMut(&mut [u8], &mut [u8])>(
     expected_p_hash: &[u8],
     k: usize,
     mut mgf: MGF,
-) -> Result<CtOption<(Vec<u8>, u32)>> {
-    if k < 11 {
-        return Err(Error::Decryption);
-    }
-
-    if k < h_size * 2 + 2 {
+) -> Result<Vec<u8>> {
+    if k < 11 || k < h_size * 2 + 2 || em.len() != k {
         return Err(Error::Decryption);
     }
 
@@ -256,8 +244,192 @@ fn decrypt_inner<MGF: FnMut(&mut [u8], &mut [u8])>(
 
     let valid = first_byte_is_zero & hash_are_equal & !nonzero_before_one & !looking_for_index;
 
-    Ok(CtOption::new(
-        (em.to_vec(), index + 2 + (h_size * 2) as u32),
-        valid,
-    ))
+    // A message of maximum length starts right after the 0x01 at index 0. A shorter one starts
+    // `index` bytes later, so shifting by `index` moves it to the front of the buffer.
+    let max_message_length = k - 2 * h_size - 2;
+
+    // Working copy of the message. It is wiped below on both paths.
+    let mut work = Zeroizing::new(vec![0u8; k]);
+    work[..max_message_length].copy_from_slice(&em[k - max_message_length..]);
+    ct_shift_left(&mut work[..max_message_length], index);
+
+    // The result holds the message if the block is valid and only zeros if it is not, so it
+    // needs no wiping when the block is rejected.
+    let mut out = vec![0u8; k];
+    for (out_byte, work_byte) in out.iter_mut().zip(work.iter()) {
+        *out_byte = u8::ct_select(&0, work_byte, valid);
+    }
+    drop(work);
+
+    if !valid.to_bool() {
+        return Err(Error::Decryption);
+    }
+
+    // `truncate` keeps the allocation, so what is freed later does not depend on the length.
+    out.truncate(max_message_length - index as usize);
+    Ok(out)
+}
+
+/// Moves the contents of `buf` `shift` bytes towards the front and fills the end with zeros.
+///
+/// `shift` is secret and must not exceed `buf.len()`. The buffer is shifted by each power of
+/// two in turn, and every byte is rewritten each time whether or not that bit of `shift` is
+/// set, so all addresses and loop bounds depend only on `buf.len()`.
+#[inline]
+fn ct_shift_left(buf: &mut [u8], shift: u32) {
+    let len = buf.len();
+    debug_assert!(shift as usize <= len);
+
+    for bit in 0..usize::BITS - len.leading_zeros() {
+        let step = 1usize << bit;
+        let bit_is_set = Choice::from_u8_lsb(((shift >> bit) & 1) as u8);
+
+        for i in 0..len {
+            // `i`, `step` and `len` are public.
+            let shifted = if i + step < len { buf[i + step] } else { 0 };
+            buf[i] = u8::ct_select(&buf[i], &shifted, bit_is_set);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha1::Sha1;
+    use sha2::Sha256;
+
+    const H: usize = 32;
+    const LABEL: &[u8] = b"label";
+
+    /// Masks an encoded message given in the clear as `00 || seed || DB`.
+    fn mask(mut em: Vec<u8>) -> Vec<u8> {
+        let (seed, db) = em[1..].split_at_mut(H);
+        mgf1_xor_digest(db, &mut Sha1::new(), seed);
+        mgf1_xor_digest(seed, &mut Sha1::new(), db);
+        em
+    }
+
+    /// Returns a valid encoded message before masking.
+    fn clear_em(msg: &[u8], k: usize) -> Vec<u8> {
+        let mut em = vec![0u8; k];
+        em[1..1 + H].fill(0x5a);
+        em[1 + H..1 + 2 * H].copy_from_slice(&Sha256::digest(LABEL));
+        em[k - msg.len() - 1] = 1;
+        em[k - msg.len()..].copy_from_slice(msg);
+        em
+    }
+
+    /// Decrypts with both entry points, which must agree.
+    fn decrypt(em: &[u8], label: &[u8], k: usize) -> Result<Vec<u8>> {
+        let mut em1 = em.to_vec();
+        let mut em2 = em.to_vec();
+        let a = oaep_decrypt(
+            &mut em1,
+            &mut Sha256::new(),
+            &mut Sha1::new(),
+            Some(label.into()),
+            k,
+        );
+        let b = oaep_decrypt_digest::<Sha256, Sha1>(&mut em2, Some(label.into()), k);
+        assert_eq!(a, b);
+        a
+    }
+
+    #[test]
+    fn shift_left_matches_plain_shift() {
+        for len in 0..=70usize {
+            let input: Vec<u8> = (0..len).map(|i| i as u8 + 1).collect();
+            for shift in 0..=len {
+                let mut expected = input[shift..].to_vec();
+                expected.resize(len, 0);
+                let mut buf = input.clone();
+                ct_shift_left(&mut buf, shift as u32);
+                assert_eq!(buf, expected, "len {len}, shift {shift}");
+            }
+        }
+    }
+
+    #[test]
+    fn decrypts_every_message_length() {
+        // The smallest size has room only for the empty message.
+        for k in [2 * H + 2, 2 * H + 3, 128, 129, 256] {
+            for len in 0..=k - 2 * H - 2 {
+                // 0x00 and 0x01 inside the message must not be taken for padding.
+                let msg: Vec<u8> = (0..len).map(|i| (i % 3) as u8).collect();
+                let out = decrypt(&mask(clear_em(&msg, k)), LABEL, k).unwrap();
+                assert_eq!(out, msg, "k {k}, len {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn output_capacity_does_not_depend_on_message_length() {
+        let k = 256;
+        for len in [0, 1, 32, k - 2 * H - 2] {
+            let out = decrypt(&mask(clear_em(&vec![7; len], k)), LABEL, k).unwrap();
+            assert_eq!(out.len(), len);
+            assert_eq!(out.capacity(), k);
+        }
+    }
+
+    #[test]
+    fn rejects_every_kind_of_invalid_block() {
+        let k = 256;
+        for len in [0, 1, 32, k - 2 * H - 2] {
+            let good = clear_em(&vec![7; len], k);
+            let one = k - len - 1;
+            assert!(decrypt(&mask(good.clone()), LABEL, k).is_ok());
+
+            let reject = |em: Vec<u8>, what: &str| {
+                assert_eq!(
+                    decrypt(&mask(em), LABEL, k),
+                    Err(Error::Decryption),
+                    "{what}, len {len}"
+                );
+            };
+
+            let mut em = good.clone();
+            em[0] = 1;
+            reject(em, "first byte");
+
+            for i in [1 + H, 2 * H] {
+                let mut em = good.clone();
+                em[i] ^= 1;
+                reject(em, "label hash");
+            }
+
+            let mut em = good.clone();
+            em[one] = 2;
+            reject(em, "wrong separator");
+
+            let mut em = good.clone();
+            em[1 + 2 * H..].fill(0);
+            reject(em, "no separator");
+
+            if one > 1 + 2 * H {
+                for i in [1 + 2 * H, one - 1] {
+                    let mut em = good.clone();
+                    em[i] = 2;
+                    reject(em, "nonzero padding");
+                }
+            }
+
+            assert_eq!(
+                decrypt(&mask(good), b"other", k),
+                Err(Error::Decryption),
+                "wrong label"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_bad_sizes() {
+        for k in [0, 1, 10, 11, 2 * H + 1] {
+            assert_eq!(decrypt(&vec![0; k], LABEL, k), Err(Error::Decryption));
+        }
+        // buffer and modulus sizes disagree
+        for len in [255, 257] {
+            assert_eq!(decrypt(&vec![0; len], LABEL, 256), Err(Error::Decryption));
+        }
+    }
 }
