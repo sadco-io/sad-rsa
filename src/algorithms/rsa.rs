@@ -328,95 +328,113 @@ pub fn recover_primes(
     let bits = operand_bits.checked_mul(2).ok_or(Error::InvalidArguments)?;
     let one = BoxedUint::one_with_precision(bits);
     let e = e.resize_unchecked(operand_bits);
-    let d = d.resize_unchecked(operand_bits);
     let n = n.resize_unchecked(bits);
 
-    let a1 = d
-        .concatenating_mul(e)
-        .checked_sub(&one)
-        .into_option()
-        .ok_or(Error::InvalidArguments)?;
+    // Every value below that depends on `d` gives away the factors, so each is held in a wrapper
+    // that wipes it. They are passed by reference: an operation that takes such a value by value,
+    // including `resize_unchecked`, frees it without wiping it.
+    let d = Zeroizing::new(d.resize_unchecked(operand_bits));
+
+    let de = Zeroizing::new(d.concatenating_mul(e));
+    let a1 = Zeroizing::new(
+        de.checked_sub(&one)
+            .into_option()
+            .ok_or(Error::InvalidArguments)?,
+    );
     let n_minus_1 = n
         .as_ref()
         .checked_sub(&one)
         .into_option()
         .ok_or(Error::InvalidArguments)?;
-    let a2 = n_minus_1.gcd(&a1);
-    let a = a1.concatenating_mul(a2);
+    let a2 = Zeroizing::new(n_minus_1.gcd(&*a1));
+    let a = Zeroizing::new(a1.concatenating_mul(&*a2));
     let n = n.resize_unchecked(a.bits_precision());
 
     // 2. Let m = floor(a /n) and r = a – m n, so that a = m n + r and 0 ≤ r < n.
     let a_prec = a.bits_precision();
-    let m = &a / &n;
-    let mn = m.concatenating_mul(n.as_ref()).resize_unchecked(a_prec);
-    let r = a
-        .checked_sub(&mn)
-        .into_option()
-        .ok_or(Error::InvalidArguments)?;
+    let m = Zeroizing::new(&*a / &n);
+    let mn_wide = Zeroizing::new(m.concatenating_mul(n.as_ref()));
+    let mn = Zeroizing::new((&*mn_wide).resize_unchecked(a_prec));
+    let r = Zeroizing::new(
+        a.checked_sub(&*mn)
+            .into_option()
+            .ok_or(Error::InvalidArguments)?,
+    );
     let n = n.get();
 
     // 3. Let b = ( (n – r)/(m + 1) ) + 1; if b is not an integer or b^2 ≤ 4n, then output an error indicator,
     //    and exit without further processing.
     let one_a = BoxedUint::one_with_precision(a_prec);
-    let n_minus_r = n
-        .checked_sub(&r)
-        .into_option()
-        .ok_or(Error::InvalidArguments)?;
-    let m_plus_1 = m
-        .checked_add(&one_a)
-        .into_option()
-        .and_then(|v| NonZero::new(v).into_option())
-        .ok_or(Error::InvalidArguments)?;
-    let modulus_check = &n_minus_r % &m_plus_1;
+    let n_minus_r = Zeroizing::new(
+        n.checked_sub(&*r)
+            .into_option()
+            .ok_or(Error::InvalidArguments)?,
+    );
+    let m_plus_1 = Zeroizing::new(
+        m.checked_add(&one_a)
+            .into_option()
+            .and_then(|v| NonZero::new(v).into_option())
+            .ok_or(Error::InvalidArguments)?,
+    );
+    let modulus_check = Zeroizing::new(&*n_minus_r % &*m_plus_1);
     if (!modulus_check.is_zero()).into() {
         return Err(Error::InvalidArguments);
     }
-    let b = (&n_minus_r / &m_plus_1)
-        .checked_add(&one_a)
-        .into_option()
-        .ok_or(Error::InvalidArguments)?;
+    let b_minus_1 = Zeroizing::new(&*n_minus_r / &*m_plus_1);
+    let b = Zeroizing::new(
+        b_minus_1
+            .checked_add(&one_a)
+            .into_option()
+            .ok_or(Error::InvalidArguments)?,
+    );
 
     let four = BoxedUint::from(4u32);
-    let b_squared = b.concatenating_square();
+    let b_squared = Zeroizing::new(b.concatenating_square());
     let four_n = n
         .concatenating_mul(four)
         .resize_unchecked(b_squared.bits_precision());
 
-    if b_squared <= four_n {
+    if *b_squared <= four_n {
         return Err(Error::InvalidArguments);
     }
-    let b_squared_minus_four_n = b_squared
-        .checked_sub(&four_n)
-        .into_option()
-        .ok_or(Error::InvalidArguments)?;
+    let b_squared_minus_four_n = Zeroizing::new(
+        b_squared
+            .checked_sub(&four_n)
+            .into_option()
+            .ok_or(Error::InvalidArguments)?,
+    );
 
     // 4. Let ϒ be the positive square root of b^2 – 4n; if ϒ is not an integer,
     //    then output an error indicator, and exit without further processing.
-    let y = b_squared_minus_four_n.floor_sqrt();
+    let y = Zeroizing::new(b_squared_minus_four_n.floor_sqrt());
 
-    let y_squared = y.concatenating_square();
-    let sqrt_is_whole_number = y_squared == b_squared_minus_four_n;
+    let y_squared = Zeroizing::new(y.concatenating_square());
+    let sqrt_is_whole_number = *y_squared == *b_squared_minus_four_n;
     if !sqrt_is_whole_number {
         return Err(Error::InvalidArguments);
     }
 
     let bits = core::cmp::max(b.bits_precision(), y.bits_precision());
-    let b_wide = b.resize_unchecked(bits);
-    let y_wide = y.resize_unchecked(bits);
+    let b_wide = Zeroizing::new((&*b).resize_unchecked(bits));
+    let y_wide = Zeroizing::new((&*y).resize_unchecked(bits));
     let two = NonZero::new(BoxedUint::from(2u64))
         .into_option()
         .ok_or(Error::Internal)?
         .resize_unchecked(bits);
-    let b_plus_y = b_wide
-        .checked_add(&y_wide)
-        .into_option()
-        .ok_or(Error::InvalidArguments)?;
-    let b_minus_y = b_wide
-        .checked_sub(&y_wide)
-        .into_option()
-        .ok_or(Error::InvalidArguments)?;
-    let p = b_plus_y / &two;
-    let q = b_minus_y / two;
+    let b_plus_y = Zeroizing::new(
+        b_wide
+            .checked_add(&*y_wide)
+            .into_option()
+            .ok_or(Error::InvalidArguments)?,
+    );
+    let b_minus_y = Zeroizing::new(
+        b_wide
+            .checked_sub(&*y_wide)
+            .into_option()
+            .ok_or(Error::InvalidArguments)?,
+    );
+    let p = &*b_plus_y / &two;
+    let q = &*b_minus_y / &two;
 
     Ok((p, q))
 }
@@ -424,11 +442,15 @@ pub fn recover_primes(
 /// Compute the modulus of a key from its primes.
 pub(crate) fn compute_modulus(primes: &[BoxedUint]) -> Result<Odd<BoxedUint>> {
     let mut primes = primes.iter();
-    let mut out = primes.next().ok_or(Error::NprimesTooSmall)?.clone();
+    // The partial products are as secret as the primes (the first one is a copy of `p`), so each
+    // one is wiped when the next one replaces it. Only the complete product is public.
+    let mut out = Zeroizing::new(primes.next().ok_or(Error::NprimesTooSmall)?.clone());
     for p in primes {
-        out = out.concatenating_mul(p);
+        out = Zeroizing::new(out.concatenating_mul(p));
     }
-    Odd::new(out).into_option().ok_or(Error::InvalidPrime)
+    Odd::new(core::mem::take(&mut *out))
+        .into_option()
+        .ok_or(Error::InvalidPrime)
 }
 
 /// Compute the private exponent from its primes (p and q) and public exponent
@@ -442,23 +464,28 @@ pub(crate) fn compute_private_exponent_euler_totient(
         return Err(Error::InvalidPrime);
     }
     let bits = primes[0].bits_precision();
-    let mut totient = BoxedUint::one_with_precision(bits);
+    let mut totient = Zeroizing::new(BoxedUint::one_with_precision(bits));
 
+    // `prime - 1` and every partial product are as secret as the primes.
     for prime in primes {
         let one = BoxedUint::one_with_precision(prime.bits_precision());
-        let p_minus_1 = prime
-            .checked_sub(&one)
-            .into_option()
-            .ok_or(Error::InvalidPrime)?;
-        totient = totient.concatenating_mul(p_minus_1);
+        let p_minus_1 = Zeroizing::new(
+            prime
+                .checked_sub(&one)
+                .into_option()
+                .ok_or(Error::InvalidPrime)?,
+        );
+        totient = Zeroizing::new(totient.concatenating_mul(&*p_minus_1));
     }
     let exp = exp.resize_unchecked(totient.bits_precision());
 
     // NOTE: `mod_inverse` checks if `exp` evenly divides `totient` and returns `None` if so.
     // This ensures that `exp` is not a factor of any `(prime - 1)`.
-    let totient = NonZero::new(totient)
-        .into_option()
-        .ok_or(Error::InvalidPrime)?;
+    let totient = Zeroizing::new(
+        NonZero::new(core::mem::take(&mut *totient))
+            .into_option()
+            .ok_or(Error::InvalidPrime)?,
+    );
     match exp.invert_mod(&totient).into_option() {
         Some(res) => Ok(res),
         None => Err(Error::InvalidPrime),
@@ -481,22 +508,31 @@ pub(crate) fn compute_private_exponent_carmicheal(
 ) -> Result<BoxedUint> {
     let p_one = BoxedUint::one_with_precision(p.bits_precision());
     let q_one = BoxedUint::one_with_precision(q.bits_precision());
-    let p1 = p
-        .checked_sub(&p_one)
-        .into_option()
-        .ok_or(Error::InvalidPrime)?;
-    let q1 = q
-        .checked_sub(&q_one)
-        .into_option()
-        .ok_or(Error::InvalidPrime)?;
+    // These values are as secret as the primes. They are wiped when they are dropped, and passed
+    // by reference because an operation that takes them by value frees them without wiping them.
+    let p1 = Zeroizing::new(
+        p.checked_sub(&p_one)
+            .into_option()
+            .ok_or(Error::InvalidPrime)?,
+    );
+    let q1 = Zeroizing::new(
+        q.checked_sub(&q_one)
+            .into_option()
+            .ok_or(Error::InvalidPrime)?,
+    );
 
     // LCM inlined
-    let gcd = NonZero::new(p1.gcd(&q1))
-        .into_option()
-        .ok_or(Error::InvalidPrime)?;
-    let lcm = NonZero::new((p1 / gcd).concatenating_mul(&q1))
-        .into_option()
-        .ok_or(Error::InvalidPrime)?;
+    let gcd = Zeroizing::new(
+        NonZero::new(p1.gcd(&*q1))
+            .into_option()
+            .ok_or(Error::InvalidPrime)?,
+    );
+    let p1_div_gcd = Zeroizing::new(&*p1 / &*gcd);
+    let lcm = Zeroizing::new(
+        NonZero::new(p1_div_gcd.concatenating_mul(&*q1))
+            .into_option()
+            .ok_or(Error::InvalidPrime)?,
+    );
     let exp = exp.resize_unchecked(lcm.bits_precision());
     if let Some(d) = exp.invert_mod(&lcm).into() {
         Ok(d)

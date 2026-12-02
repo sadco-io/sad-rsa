@@ -47,6 +47,31 @@ distinguishable from another by timing. The harness also measures two valid OAEP
 and reports them for information. A valid ciphertext is expected to take longer than a rejected
 one, and OAEP reports that outcome to the caller in any case.
 
+## Known limitations
+
+### Copies of the primes can remain in memory after a private key is dropped
+
+`RsaPrivateKey` wipes the private exponent, the primes and the CRT values (`dP`, `dQ`, `qInv`)
+when it is dropped. It cannot wipe the Montgomery parameters it keeps for `p` and `q`. When the
+last clone of a key is dropped, or its precomputed values are cleared with `clear_precomputed`,
+these remain in freed heap memory until the allocator reuses it:
+
+- a copy of `p` and a copy of `q`,
+- `R mod p`, `R² mod p` and `p⁻¹ mod 2⁶⁴`, and the same values for `q`.
+
+`p` or `q` alone is enough to recover the private key. Reading them takes access to the memory of
+the process, for example through a memory-safety bug in other code, a core dump, swap or a cold
+boot attack. They are not exposed through the API or over the network.
+
+The parameters are held by `crypto-bigint` behind a shared pointer that gives `sad-rsa` no way to
+wipe them. This is the case in `crypto-bigint` 0.7.11, the latest release at the time of writing,
+and is tracked in [#53](https://github.com/sadco-io/sad-rsa/issues/53). Wiping is best effort in
+general: not every temporary copy of a secret value is wiped, in particular those made inside
+dependencies while a key is generated, constructed or used.
+
+An application that needs stronger guarantees can install a global allocator that wipes every
+block when it is freed. That covers these heap copies, but not the stack or registers.
+
 ## Reporting a Vulnerability
 
 If you have discovered a security vulnerability in this project, please report
