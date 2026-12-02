@@ -61,6 +61,12 @@ impl Hash for RsaPublicKey {
 }
 
 /// Represents a whole RSA key, public and private parts.
+///
+/// The private exponent, the primes and the CRT values are wiped from memory on drop. The
+/// Montgomery parameters of the primes are not, and they contain copies of the primes: see
+/// [Known limitations] in the security policy.
+///
+/// [Known limitations]: https://github.com/sadco-io/sad-rsa/blob/main/SECURITY.md#known-limitations
 #[derive(Clone)]
 pub struct RsaPrivateKey {
     /// Public components of the private key.
@@ -147,10 +153,19 @@ impl Zeroize for PrecomputedValues {
         // Q^{-1} mod P. `BoxedMontyForm::zeroize` wipes the value, not the
         // attached params (crypto-bigint documents this).
         self.qinv.zeroize();
-        // TODO: `BoxedMontyParams` has no `Zeroize` in crypto-bigint 0.7.5.
-        // `p_params.modulus` / `q_params.modulus` are copies of the primes.
-        // self.p_params.zeroize();
-        // self.q_params.zeroize();
+        // TODO(#53): `p_params` and `q_params` are freed without being wiped. They hold copies
+        // of the primes (`modulus`) and values that depend on them (`one`, `r2`, `mod_inv`).
+        //
+        // As of crypto-bigint 0.7.11, `BoxedMontyParams` is an `Arc` around the zeroizable
+        // `MontyParams`, with no way to reach the inner value mutably or by value.
+        // `qinv` shares the `Arc` of `p_params`, and so does every clone of the key, so a wipe
+        // has to happen when the last owner goes away. That needs a change in crypto-bigint; see
+        // https://github.com/RustCrypto/crypto-bigint/pull/1338 (closed without being merged).
+        //
+        // Rebuilding the params from a `MontyParams<BoxedUint>` for every operation is not a fix:
+        // each operation would then free an unwiped copy.
+        //
+        // `tests/zeroize_on_drop.rs` has an ignored test to enable once this is resolved.
     }
 }
 
@@ -411,11 +426,14 @@ impl RsaPrivateKey {
                 // Check that the product of primes matches the modulus.
                 // This also ensures that `bit_precision` of each prime is <= that of the modulus,
                 // and `bit_precision` of their product is >= that of the modulus.
-                if primes
-                    .iter()
-                    .fold(BoxedUint::one(), |acc, p| acc.concatenating_mul(p))
-                    != n_c.as_ref()
-                {
+                //
+                // The partial products are as secret as the primes (the first one is `p`), so
+                // each one is wiped when the next one replaces it.
+                let mut product = Zeroizing::new(BoxedUint::one());
+                for p in primes.iter() {
+                    product = Zeroizing::new(product.concatenating_mul(p));
+                }
+                if *product != n_c.as_ref() {
                     return Err(Error::InvalidModulus);
                 }
             }
@@ -615,6 +633,9 @@ impl RsaPrivateKey {
     }
 
     /// Clears precomputed values by setting to None
+    ///
+    /// Like dropping the key, this does not wipe the Montgomery parameters of the primes. See
+    /// [`RsaPrivateKey`].
     pub fn clear_precomputed(&mut self) {
         self.precomputed = None;
     }
@@ -660,7 +681,9 @@ impl RsaPrivateKey {
             for other in &self.primes[..i] {
                 invalid_primes |= prime.ct_eq(other);
             }
-            *m = m.wrapping_mul(prime);
+            // Replace the wrapper, not its contents, so that the previous partial product (`p` on
+            // the second iteration) is wiped.
+            m = Zeroizing::new(m.wrapping_mul(prime));
         }
 
         // Reveal only whether the factors are invalid, not which factor or pair failed.

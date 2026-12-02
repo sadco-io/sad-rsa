@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security hardening
+
+- Copies of the prime factors, and values that give them away, are now wiped when a private key
+  is validated or constructed:
+  - the partial products of the factors, in `RsaPrivateKey::validate`, `from_components`,
+    `from_p_q` and `from_primes` and in key generation. The first partial product is `p`;
+  - `p - 1`, `q - 1` and the values computed from them to derive the private exponent, in
+    `from_p_q` and `from_primes` and in key generation;
+  - the intermediate values of the factor recovery that `from_components` does when it is called
+    without factors.
+
+  Decoding a key calls `from_components`, so it is covered as well.
+- **Correction to the 0.10.6 entry.** It says that the factors on the error paths of
+  `from_components`, `from_p_q` and `from_primes`, and the intermediate values of key validation,
+  are wiped. That was incomplete: the values listed above were not wiped in 0.10.6 or in any
+  earlier release. Temporary copies made inside dependencies are still not wiped (see "Known
+  limitations" in `SECURITY.md`).
+- Documented that the Montgomery parameters of the primes are not wiped when a key is dropped
+  (see "Known limitations" in `SECURITY.md`, [#53]).
+
+[#53]: https://github.com/sadco-io/sad-rsa/issues/53
+
 ## [0.10.6] - 2026-11-27
 
 ### Security
