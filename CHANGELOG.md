@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security hardening
+
+- OAEP decryption now takes the same steps for valid and rejected ciphertexts up to the final
+  decision: it allocates the same buffers, copies and shifts the same range, and wipes the
+  working copy on both paths. The copy of the message no longer depends on its length, and the
+  decoded block is no longer copied into a buffer that is not wiped. The returned `Vec` now has
+  the capacity of the modulus size ([#78]).
+- The mask generation function wipes its copy of the seed and the hash outputs derived from it.
+  OAEP and PSS share this function ([#78]).
+- The `zeroize` feature of `digest` is now enabled. Hashers built on `digest`, such as `sha1` and
+  `sha2`, then wipe their block buffer when they are dropped. In OAEP, the buffer of the MGF1
+  hasher holds the secret seed ([#78]).
+
+[#78]: https://github.com/sadco-io/sad-rsa/issues/78
+
 ## [0.10.6] - 2026-11-27
 
 ### Security

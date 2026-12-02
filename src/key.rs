@@ -695,6 +695,9 @@ impl RsaPrivateKey {
     }
 
     /// Decrypt the given message.
+    ///
+    /// With [`Oaep`][`crate::Oaep`] padding, the returned `Vec` has a capacity of the modulus size
+    /// in bytes whatever the length of the message, so that no allocation depends on it.
     pub fn decrypt<P: PaddingScheme>(&self, padding: P, ciphertext: &[u8]) -> Result<Vec<u8>> {
         padding.decrypt(Option::<&mut DummyRng>::None, self, ciphertext)
     }
@@ -702,6 +705,9 @@ impl RsaPrivateKey {
     /// Decrypt the given message.
     ///
     /// Uses `rng` to blind the decryption process.
+    ///
+    /// With [`Oaep`][`crate::Oaep`] padding, the returned `Vec` has a capacity of the modulus size
+    /// in bytes whatever the length of the message, so that no allocation depends on it.
     pub fn decrypt_blinded<R: CryptoRng + ?Sized, P: PaddingScheme>(
         &self,
         rng: &mut R,

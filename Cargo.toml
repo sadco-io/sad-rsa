@@ -17,7 +17,9 @@ exclude = ["marvin_toolkit/", "marvin-toolkit/", "tests/marvin/", "thirdparty/",
 const-oid = { version = "0.10", default-features = false }
 crypto-bigint = { version = "0.7.11", default-features = false, features = ["zeroize", "alloc"] }
 crypto-primes = { version = "0.7", default-features = false }
-digest = { version = "0.11", default-features = false, features = ["alloc", "oid"] }
+# `zeroize` makes the block buffer of hashers built on `digest` (`sha1`, `sha2`, ...) wipe itself
+# on drop. In OAEP, the buffer of the MGF1 hasher holds the secret seed.
+digest = { version = "0.11", default-features = false, features = ["alloc", "oid", "zeroize"] }
 hmac = { version = "0.13", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 signature = { version = "3.0.0", default-features = false, features = ["alloc", "digest", "rand_core"] }
