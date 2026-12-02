@@ -14,6 +14,9 @@ use zeroize::ZeroizeOnDrop;
 
 /// Decryption key for PKCS#1 v1.5 decryption as described in [RFC8017 § 7.1].
 ///
+/// A decrypted message is returned in a `Vec` with a capacity of the modulus size in bytes,
+/// whatever the length of the message, so that no allocation depends on it.
+///
 /// [RFC8017 § 7.1]: https://datatracker.ietf.org/doc/html/rfc8017#section-7.1
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

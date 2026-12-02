@@ -210,12 +210,36 @@ fn decrypt_inner<MGF: FnMut(&mut [u8], &mut [u8])>(
     h_size: usize,
     expected_p_hash: &[u8],
     k: usize,
-    mut mgf: MGF,
+    mgf: MGF,
 ) -> Result<Vec<u8>> {
     if k < 11 || k < h_size * 2 + 2 || em.len() != k {
         return Err(Error::Decryption);
     }
 
+    let (mut out, msg_len, valid) = decode(em, h_size, expected_p_hash, k, mgf);
+
+    if !valid.to_bool() {
+        return Err(Error::Decryption);
+    }
+
+    // `truncate` keeps the allocation, so what is freed later does not depend on the length.
+    out.truncate(msg_len);
+    Ok(out)
+}
+
+/// Unmasks and checks `em` in place, and copies the message to the front of a new buffer of `k`
+/// bytes. Returns that buffer, the message length and whether the block is valid.
+///
+/// The buffer holds only zeros if the block is not valid, so it needs no wiping in that case. The
+/// message length has a meaning only if the block is valid. The caller checks the sizes first.
+#[inline]
+fn decode<MGF: FnMut(&mut [u8], &mut [u8])>(
+    em: &mut [u8],
+    h_size: usize,
+    expected_p_hash: &[u8],
+    k: usize,
+    mut mgf: MGF,
+) -> (Vec<u8>, usize, Choice) {
     let first_byte_is_zero = em[0].ct_eq(&0u8);
 
     let (_, payload) = em.split_at_mut(1);
@@ -254,20 +278,17 @@ fn decrypt_inner<MGF: FnMut(&mut [u8], &mut [u8])>(
     ct_shift_left(&mut work[..max_message_length], index);
 
     // The result holds the message if the block is valid and only zeros if it is not, so it
-    // needs no wiping when the block is rejected.
+    // needs no wiping when the block is rejected. The choice becomes a byte mask once, so the
+    // loop has no optimisation barrier in it and can be vectorised.
+    let valid_mask = u8::ct_select(&0, &0xff, valid);
     let mut out = vec![0u8; k];
     for (out_byte, work_byte) in out.iter_mut().zip(work.iter()) {
-        *out_byte = u8::ct_select(&0, work_byte, valid);
+        *out_byte = work_byte & valid_mask;
     }
     drop(work);
 
-    if !valid.to_bool() {
-        return Err(Error::Decryption);
-    }
-
-    // `truncate` keeps the allocation, so what is freed later does not depend on the length.
-    out.truncate(max_message_length - index as usize);
-    Ok(out)
+    // `index` is at most `max_message_length`, also when the block is not valid.
+    (out, max_message_length - index as usize, valid)
 }
 
 /// Moves the contents of `buf` `shift` bytes towards the front and fills the end with zeros.
@@ -278,16 +299,27 @@ fn decrypt_inner<MGF: FnMut(&mut [u8], &mut [u8])>(
 #[inline]
 fn ct_shift_left(buf: &mut [u8], shift: u32) {
     let len = buf.len();
+    // This compares the secret `shift`, so debug builds branch on it. Release builds do not
+    // contain the check.
     debug_assert!(shift as usize <= len);
 
     for bit in 0..usize::BITS - len.leading_zeros() {
+        // `step` is at most `len`, because `bit` is less than the bit length of `len`.
         let step = 1usize << bit;
         let bit_is_set = Choice::from_u8_lsb(((shift >> bit) & 1) as u8);
+        // 0xff if this bit of `shift` is set, else 0x00. It is made once per pass, so the loops
+        // below have no optimisation barrier in them and can be vectorised.
+        let mask = u8::ct_select(&0, &0xff, bit_is_set);
 
-        for i in 0..len {
-            // `i`, `step` and `len` are public.
-            let shifted = if i + step < len { buf[i + step] } else { 0 };
-            buf[i] = u8::ct_select(&buf[i], &shifted, bit_is_set);
+        // `step` and `len` are public. Each byte reads a byte that is later in the buffer and
+        // not yet rewritten in this pass.
+        for i in 0..len - step {
+            let shifted = buf[i + step];
+            buf[i] ^= mask & (buf[i] ^ shifted);
+        }
+        // The last `step` bytes take the zeros that are shifted in.
+        for byte in &mut buf[len - step..] {
+            *byte &= !mask;
         }
     }
 }
@@ -335,6 +367,17 @@ mod tests {
         a
     }
 
+    /// Runs only the decoding step, which comes before the branch on validity. Returns the
+    /// output buffer, the message length and whether the block is valid.
+    fn decode_only(em: &[u8], label: &[u8], k: usize) -> (Vec<u8>, usize, bool) {
+        let mut em = em.to_vec();
+        let (out, len, valid) = decode(&mut em, H, &Sha256::digest(label), k, |seed, db| {
+            mgf1_xor_digest(seed, &mut Sha1::new(), db);
+            mgf1_xor_digest(db, &mut Sha1::new(), seed);
+        });
+        (out, len, valid.to_bool())
+    }
+
     #[test]
     fn shift_left_matches_plain_shift() {
         for len in 0..=70usize {
@@ -373,6 +416,24 @@ mod tests {
     }
 
     #[test]
+    fn decoded_buffer_is_message_then_zeros() {
+        for k in [2 * H + 2, 128, 256] {
+            for len in [0, 1, 32, k - 2 * H - 2] {
+                if len > k - 2 * H - 2 {
+                    continue;
+                }
+                let msg = vec![7; len];
+                let (out, out_len, valid) = decode_only(&mask(clear_em(&msg, k)), LABEL, k);
+                assert!(valid, "k {k}, len {len}");
+                assert_eq!(out_len, len, "k {k}, len {len}");
+                let mut expected = msg;
+                expected.resize(k, 0);
+                assert_eq!(out, expected, "k {k}, len {len}");
+            }
+        }
+    }
+
+    #[test]
     fn rejects_every_kind_of_invalid_block() {
         let k = 256;
         for len in [0, 1, 32, k - 2 * H - 2] {
@@ -380,13 +441,20 @@ mod tests {
             let one = k - len - 1;
             assert!(decrypt(&mask(good.clone()), LABEL, k).is_ok());
 
-            let reject = |em: Vec<u8>, what: &str| {
+            // Also checks the output mask: before the branch on validity, a rejected block
+            // must give a buffer of zeros.
+            let reject_with_label = |em: Vec<u8>, label: &[u8], what: &str| {
+                let em = mask(em);
                 assert_eq!(
-                    decrypt(&mask(em), LABEL, k),
+                    decrypt(&em, label, k),
                     Err(Error::Decryption),
                     "{what}, len {len}"
                 );
+                let (out, _, valid) = decode_only(&em, label, k);
+                assert!(!valid, "{what}, len {len}");
+                assert_eq!(out, vec![0; k], "{what}, len {len}: output not masked");
             };
+            let reject = |em: Vec<u8>, what: &str| reject_with_label(em, LABEL, what);
 
             let mut em = good.clone();
             em[0] = 1;
@@ -414,11 +482,7 @@ mod tests {
                 }
             }
 
-            assert_eq!(
-                decrypt(&mask(good), b"other", k),
-                Err(Error::Decryption),
-                "wrong label"
-            );
+            reject_with_label(good, b"other", "wrong label");
         }
     }
 
