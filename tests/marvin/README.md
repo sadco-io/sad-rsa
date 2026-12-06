@@ -9,7 +9,19 @@ OAEP decryption, before it is published, and the reports are added here (see `SE
 
 ## What is claimed
 
-For `sad-rsa` 0.10.6, on the 200M runs listed below:
+For `sad-rsa` 0.10.7, on the 200M runs of 2026-12-05 listed below:
+
+- **PKCS#1 v1.5 decryption passes.** The Friedman test over all twelve ciphertext classes
+  passes (p = 0.33) at 200 million repetitions per class, the toolkit's verdict is
+  "Implementation most likely not providing a timing side-channel signal", and no pair of
+  classes differs significantly once the 66 pairwise comparisons are accounted for. The
+  largest mean difference between two classes is 2.1 ns on a 1,097,500 ns operation.
+- **OAEP decryption: rejected ciphertexts cannot be told apart.** Over the nine classes that
+  OAEP rejects, the Friedman test passes (p = 0.91) and no pair has a sign-test p below 0.18.
+- **A valid OAEP ciphertext takes 16 to 18 ns longer than a rejected one**, down from 33 to
+  36 ns in 0.10.6.
+
+For `sad-rsa` 0.10.6, on the 200M runs of 2026-11 listed below:
 
 - **PKCS#1 v1.5 decryption passes.** The Friedman test over all twelve ciphertext classes
   passes (p = 0.53) at 200 million repetitions per class, and no pair of classes differs
@@ -30,8 +42,13 @@ For `sad-rsa` 0.10.6, on the 200M runs listed below:
 - **One open observation.** In the 0.10.6 PKCS#1 v1.5 run, `header_only` is about 2 ns faster
   than the other classes on average. It is not significant by the sign test after correction
   and is absent in 0.10.5; see that run's README.
-- **Valid and rejected OAEP ciphertexts do differ**, by about 35 ns. OAEP reports that outcome
-  to the caller, so it is not secret, but the toolkit's all-classes test fails because of it.
+- **Valid and rejected OAEP ciphertexts do differ**, by 16 to 18 ns in 0.10.7 and by about
+  35 ns in 0.10.6. OAEP reports that outcome to the caller, so it is not secret, but the
+  toolkit's all-classes test fails because of it.
+- **Not the toolkit's strictest bar for OAEP either.** The 0.10.7 OAEP run reaches 1.1 ns over
+  the rejected classes, so that report also ends with "collecting more data necessary".
+- **0.10.6 and 0.10.7 are not compared under control.** The 0.10.7 runs used another machine
+  of the same type and a new key.
 - **One configuration.** RSA-2048, `RsaPrivateKey::decrypt` without blinding, x86-64, one CPU
   model, release build. Blinded decryption, other key sizes, other hash functions for OAEP
   and other architectures are not measured.
@@ -44,6 +61,7 @@ PKCS#1 v1.5 decryption:
 
 | Directory | Code under test | Repetitions | Friedman p | Lowest sign-test p | Worst pair, mean difference (95% CI) |
 |---|---|---|---|---|---|
+| [`2026-12-05-rsa2048-200m-metal`](2026-12-05-rsa2048-200m-metal/) | 0.10.7 | 200,002,500 | 0.330 | 0.0014 | `no_structure` vs `signature_padding_8`: −1.5 ns (−3.0 to 0.3) |
 | [`2026-11-26-rsa2048-200m-metal`](2026-11-26-rsa2048-200m-metal/) | 0.10.6 | 200,002,500 | 0.526 | 0.022 | `header_only` vs `valid_246`: 3.2 ns (1.5 to 4.8) |
 | [`2026-11-26-rsa2048-200m-metal-baseline-0.10.5`](2026-11-26-rsa2048-200m-metal-baseline-0.10.5/) | published 0.10.5 | 200,002,500 | 2.7 × 10⁻¹⁶⁰ | 5.2 × 10⁻⁷⁸ | `no_padding_48` vs `valid_0`: −11.0 ns (−12.7 to −9.4) |
 | [`2026-11-25-rsa2048-4m`](2026-11-25-rsa2048-4m/) | 0.10.6 | 4,000,000 | 0.111 | 0.0073 | `no_header_with_payload_48` vs `valid_repeated_byte_payload_246_255`: −8.2 ns (−16.0 to −0.9) |
@@ -55,6 +73,7 @@ OAEP decryption:
 
 | Directory | Code under test | Repetitions | Friedman p, rejected classes | Lowest sign-test p, rejected pairs | Largest mean difference, rejected pairs | Valid against rejected |
 |---|---|---|---|---|---|---|
+| [`2026-12-05-rsa2048-200m-metal-oaep`](2026-12-05-rsa2048-200m-metal-oaep/) | 0.10.7 | 200,002,500 | 0.91 | 0.18 | 1.6 ns | 16 to 18 ns slower |
 | [`2026-11-27-rsa2048-200m-metal-oaep`](2026-11-27-rsa2048-200m-metal-oaep/) | 0.10.6 | 200,002,500 | 0.82 | 0.11 | 1.5 ns | 33 to 36 ns slower |
 
 With 66 pairs, a sign-test p-value has to be below about 0.0008 to be significant at 0.05
@@ -166,6 +185,20 @@ The 0.10.6 source tree that was measured is identified by a hash over `src/`, `C
 find src Cargo.toml Cargo.lock -type f | sort | xargs sha256sum | sha256sum
 # 8a7f9b76763b902e12e330ded9d16055b3f097b3bcd079fe183a018ce9ce93dc
 ```
+
+## Environment of the 2026-12 runs
+
+The 0.10.7 runs used a second machine of the same type as the 2026-11 200M runs, with the same
+operating system, kernel, CPU settings, process layout, image and pinned toolkit revisions.
+The mean decryption time was 1,097.5 µs for PKCS#1 v1.5 and 1,023.1 µs for OAEP. The OAEP run
+used the harness's own verdict step, which analyses the rejected classes with the toolkit and
+writes `rejected-only/`.
+
+The 0.10.7 source tree that was measured is commit
+`94ab3a9c0f89b0cc7dd377f688ec3901af03c96f`, merged to `main` as `3e52d78` with the same tree
+(`fa5bdc7f40ac716822a6e740c8c7a276210e4d72`). The release commit changes the version number,
+the changelog and the documentation only, so `harness-deps.txt` in those runs shows 0.10.6
+with a local path.
 
 [toolkit]: https://github.com/tomato42/marvin-toolkit
 [marvin]: https://people.redhat.com/~hkario/marvin/

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.7] - 2026-12-05
+
 ### Security hardening
 
 - OAEP decryption now takes the same steps for valid and rejected ciphertexts up to the final
@@ -19,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `zeroize` feature of `digest` is now enabled. Hashers built on `digest`, such as `sha1` and
   `sha2`, then wipe their block buffer when they are dropped. In OAEP, the buffer of the MGF1
   hasher holds the secret seed ([#78]).
+
+### Timing evidence
+
+- Both decryption modes were measured on this release at 200 million repetitions per class on
+  a bare-metal machine, as for 0.10.6. PKCS#1 v1.5 decryption passes the Marvin toolkit's test
+  (Friedman p = 0.33). OAEP decryption passes over the nine classes of rejected ciphertext
+  (Friedman p = 0.91). A valid OAEP ciphertext now takes 16 to 18 ns longer than a rejected
+  one; in 0.10.6 it was 33 to 36 ns. The reports are in `tests/marvin/`.
 
 [#78]: https://github.com/sadco-io/sad-rsa/issues/78
 
