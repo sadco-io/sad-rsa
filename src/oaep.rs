@@ -35,6 +35,9 @@ use crate::traits::{PaddingScheme, PublicKeyParts};
 ///
 /// A prominent example is the [`AndroidKeyStore`](https://developer.android.com/guide/topics/security/cryptography#oaep-mgf1-digest).
 /// It uses SHA-1 for `mgf_digest` and a user-chosen SHA flavour for `digest`.
+///
+/// A decrypted message is returned in a `Vec` with a capacity of the modulus size in bytes,
+/// whatever the length of the message, so that no allocation depends on it.
 pub struct Oaep<D, MGD = D> {
     /// Digest type to use.
     pub digest: D,
