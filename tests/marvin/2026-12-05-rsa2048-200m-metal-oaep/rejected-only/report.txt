@@ -1,0 +1,13 @@
+tlsfuzzer analyse.py version 9 analysis
+Sign test mean p-value: 0.5746, median p-value: 0.6396, min p-value: 0.1826
+Friedman test (chisquare approximation) for all samples
+p-value: 0.9140831650500405
+Worst pair: 1(no_structure), 4(too_short_payload_0_3)
+Mean of differences: 3.99285e-10s, 95% CI: -1.08065e-09s, 2.002440e-09s (±1.542e-09s)
+Median of differences: 0.00000e+00s, 95% CI: 0.00000e+00s, 0.000000e+00s (±0.000e+00s)
+Trimmed mean (5%) of differences: -3.75906e-10s, 95% CI: -1.46085e-09s, 7.538731e-10s (±1.107e-09s)
+Trimmed mean (25%) of differences: -5.95221e-10s, 95% CI: -1.71262e-09s, 5.719424e-10s (±1.142e-09s)
+Trimmed mean (45%) of differences: -1.01898e-09s, 95% CI: -2.19929e-09s, 2.839850e-10s (±1.242e-09s)
+Trimean of differences: 0.00000e+00s, 95% CI: -5.42101e-20s, 5.421011e-20s (±5.421e-20s)
+Layperson explanation: Large confidence intervals detected, collecting more data necessary. Side channel leakage smaller than 1.107e-09s is possible
+For detailed report see merged/report.csv

@@ -1,0 +1,13 @@
+tlsfuzzer analyse.py version 9 analysis
+Sign test mean p-value: 0.475, median p-value: 0.4513, min p-value: 0.001403
+Friedman test (chisquare approximation) for all samples
+p-value: 0.3296169509324784
+Worst pair: 3(no_structure), 4(signature_padding_8)
+Mean of differences: -1.48940e-09s, 95% CI: -3.01345e-09s, 2.967433e-10s (±1.655e-09s)
+Median of differences: 0.00000e+00s, 95% CI: -1.00000e-09s, 0.000000e+00s (±5.000e-10s)
+Trimmed mean (5%) of differences: -1.35476e-09s, 95% CI: -2.57040e-09s, -6.121288e-11s (±1.255e-09s)
+Trimmed mean (25%) of differences: -1.62669e-09s, 95% CI: -2.85125e-09s, -3.660758e-10s (±1.243e-09s)
+Trimmed mean (45%) of differences: -1.86198e-09s, 95% CI: -3.20373e-09s, -5.017337e-10s (±1.351e-09s)
+Trimean of differences: -2.25000e-09s, 95% CI: -2.75000e-09s, 0.000000e+00s (±1.375e-09s)
+Layperson explanation: Implementation most likely not providing a timing side-channel signal
+For detailed report see merged/report.csv
